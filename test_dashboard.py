@@ -74,11 +74,11 @@ def test_dashboard_class():
     """Test that the dashboard handler class can be instantiated."""
     try:
         sys.path.insert(0, str(Path(__file__).parent))
-        from dashboard import ProjectDashboardHandler
+        from dashboard import DashboardHandler
         
         # Create a mock instance (without actual HTTP handling)
-        handler_class = ProjectDashboardHandler
-        print("✅ ProjectDashboardHandler class loads successfully")
+        handler_class = DashboardHandler
+        print("✅ DashboardHandler class loads successfully")
         return True
     except Exception as e:
         print(f"❌ Failed to load dashboard class: {e}")

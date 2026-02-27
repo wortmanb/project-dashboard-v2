@@ -133,27 +133,17 @@ class DashboardHandler(BaseHTTPRequestHandler):
             # Safe operation - can be GET
             repo_name = self.path.split('/')[3]
             self._handle_fetch(repo_name)
+        elif self.path.startswith('/api/repo/') and self.path.endswith('/preview'):
+            repo_name = self.path.split('/')[3]
+            self._handle_preview(repo_name)
         else:
             self._send_404()
     
     def do_POST(self):
         """Handle POST requests"""
-        if self.path.startswith('/api/repo/') and '/pull' in self.path:
+        if self.path.startswith('/api/repo/') and self.path.endswith('/sync'):
             repo_name = self.path.split('/')[3]
-            
-            # Read POST body for confirmation
-            content_length = int(self.headers.get('Content-Length', 0))
-            if content_length:
-                post_data = self.rfile.read(content_length).decode('utf-8')
-                try:
-                    data = json.loads(post_data)
-                    confirmed = data.get('confirmed', False)
-                except json.JSONDecodeError:
-                    confirmed = False
-            else:
-                confirmed = False
-            
-            self._handle_pull(repo_name, confirmed)
+            self._handle_sync(repo_name)
         else:
             self._send_404()
     
@@ -208,67 +198,87 @@ class DashboardHandler(BaseHTTPRequestHandler):
         
         self._send_response(200, json.dumps(response), 'application/json')
     
-    def _handle_pull(self, repo_name, confirmed=False):
-        """Handle git pull operation with safety checks"""
+    def _handle_preview(self, repo_name):
+        """Provide repo status for sync confirmation modal"""
         repo_path = self.git_dir / repo_name
         if not repo_path.exists():
             self._send_error_json(404, f"Repository {repo_name} not found")
             return
-        
+
+        try:
+            repo = RepoInfo(repo_path)
+            status = repo.status
+            response = {
+                'success': True,
+                'details': {
+                    'branch': status.get('branch', 'unknown'),
+                    'uncommitted_count': status.get('uncommitted_count', 0),
+                    'has_uncommitted': status.get('has_uncommitted', False),
+                    'ahead': status.get('ahead', 0),
+                    'behind': status.get('behind', 0),
+                    'upstream': status.get('upstream'),
+                    'upstream_missing': status.get('upstream') is None
+                }
+            }
+        except Exception as e:
+            response = {
+                'success': False,
+                'message': f'Error generating preview: {str(e)}'
+            }
+
+        self._send_response(200, json.dumps(response), 'application/json')
+
+    def _handle_sync(self, repo_name):
+        """Handle git sync operation (fast-forward only)"""
+        repo_path = self.git_dir / repo_name
+        if not repo_path.exists():
+            self._send_error_json(404, f"Repository {repo_name} not found")
+            return
+
         try:
             os.chdir(repo_path)
             repo = RepoInfo(repo_path)
-            
-            # Safety check: uncommitted changes
-            if not confirmed and repo.status.get('has_uncommitted', False):
+            status = repo.status
+
+            if not status.get('upstream'):
                 response = {
                     'success': False,
-                    'need_confirmation': True,
-                    'message': f'Repository has {repo.status["uncommitted_count"]} uncommitted changes',
-                    'details': {
-                        'branch': repo.status.get('branch', 'unknown'),
-                        'uncommitted_count': repo.status.get('uncommitted_count', 0),
-                        'ahead': repo.status.get('ahead', 0),
-                        'behind': repo.status.get('behind', 0)
-                    },
-                    'warning': 'Pull may fail or create merge conflicts. Confirm to continue.'
+                    'message': 'No upstream configured for this repository'
                 }
                 self._send_response(200, json.dumps(response), 'application/json')
                 return
-            
-            # Perform the pull
-            result = subprocess.run(['git', 'pull'], 
+
+            result = subprocess.run(['git', 'pull', '--ff-only'],
                                  capture_output=True, text=True, timeout=60)
-            
+
             if result.returncode == 0:
-                # Get updated status
                 updated_repo = RepoInfo(repo_path)
                 response = {
                     'success': True,
-                    'message': 'Pull completed successfully',
+                    'message': 'Sync completed successfully',
                     'output': result.stdout + result.stderr,
                     'repo_status': updated_repo.status
                 }
             else:
                 response = {
                     'success': False,
-                    'message': 'Pull failed',
+                    'message': 'Sync failed',
                     'output': result.stdout + result.stderr
                 }
-                
+
         except subprocess.TimeoutExpired:
             response = {
                 'success': False,
-                'message': 'Pull timed out'
+                'message': 'Sync timed out'
             }
         except Exception as e:
             response = {
                 'success': False,
-                'message': f'Error during pull: {str(e)}'
+                'message': f'Error during sync: {str(e)}'
             }
-        
+
         self._send_response(200, json.dumps(response), 'application/json')
-    
+
     def _get_repos_data(self):
         """Scan git directory and get repository information"""
         repos = []
@@ -594,12 +604,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
     <!-- Confirmation Modal -->
     <div id="confirmation-modal" class="modal">
         <div class="modal-content">
-            <h3>⚠️ Confirm Git Pull</h3>
+            <h3>⚠️ Confirm Sync</h3>
             <div id="modal-details"></div>
             <p id="modal-warning"></p>
             <div class="modal-actions">
                 <button class="btn" onclick="closeModal()">Cancel</button>
-                <button class="btn danger" id="confirm-pull-btn">Pull Anyway</button>
+                <button class="btn danger" id="confirm-sync-btn">Run Sync</button>
             </div>
         </div>
     </div>
@@ -688,7 +698,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                             <h3 class="repo-name">${repo.name}</h3>
                             <div class="repo-actions">
                                 <button class="btn btn-sm primary" onclick="gitFetch('${repo.name}')" id="fetch-${repo.name}">📡 Fetch</button>
-                                <button class="btn btn-sm" onclick="gitPull('${repo.name}')" id="pull-${repo.name}">⬇️ Pull</button>
+                                <button class="btn btn-sm" onclick="gitSync('${repo.name}')" id="sync-${repo.name}">🔄 Sync</button>
                                 ${githubLink}
                             </div>
                         </div>
@@ -739,97 +749,89 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 });
         }
         
-        function gitPull(repoName) {
-            const btn = document.getElementById(`pull-${repoName}`);
+        function gitSync(repoName) {
+            const btn = document.getElementById(`sync-${repoName}`);
             btn.disabled = true;
-            btn.textContent = '⬇️ Pulling...';
-            
-            fetch(`/api/repo/${repoName}/pull`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({confirmed: false})
-            })
-            .then(response => response.json())
-            .then(data => {
-                btn.disabled = false;
-                btn.textContent = '⬇️ Pull';
-                
-                if (data.need_confirmation) {
-                    showConfirmationModal(repoName, data);
-                } else if (data.success) {
-                    showMessage(`Pull completed for ${repoName}`, 'success');
-                    if (data.repo_status) {
-                        updateRepoDisplay(repoName, data.repo_status);
+            btn.textContent = '🔄 Syncing...';
+
+            fetch(`/api/repo/${repoName}/preview`)
+                .then(response => response.json())
+                .then(data => {
+                    btn.disabled = false;
+                    btn.textContent = '🔄 Sync';
+
+                    if (!data.success) {
+                        showMessage(`Preview failed for ${repoName}: ${data.message || 'Unknown error'}`, 'error');
+                        return;
                     }
-                } else {
-                    showMessage(`Pull failed for ${repoName}: ${data.message}`, 'error');
-                }
-            })
-            .catch(error => {
-                btn.disabled = false;
-                btn.textContent = '⬇️ Pull';
-                showMessage(`Pull error for ${repoName}: ${error.message}`, 'error');
-            });
+
+                    showConfirmationModal(repoName, data.details);
+                })
+                .catch(error => {
+                    btn.disabled = false;
+                    btn.textContent = '🔄 Sync';
+                    showMessage(`Preview error for ${repoName}: ${error.message}`, 'error');
+                });
         }
-        
-        function showConfirmationModal(repoName, data) {
+
+        function showConfirmationModal(repoName, details) {
             const modal = document.getElementById('confirmation-modal');
-            const details = document.getElementById('modal-details');
+            const detailsEl = document.getElementById('modal-details');
             const warning = document.getElementById('modal-warning');
-            const confirmBtn = document.getElementById('confirm-pull-btn');
-            
-            details.innerHTML = `
+            const confirmBtn = document.getElementById('confirm-sync-btn');
+
+            detailsEl.innerHTML = `
                 <p><strong>Repository:</strong> ${repoName}</p>
-                <p><strong>Branch:</strong> ${data.details.branch}</p>
-                <p><strong>Uncommitted changes:</strong> ${data.details.uncommitted_count}</p>
-                <p><strong>Ahead/Behind:</strong> ${data.details.ahead}/${data.details.behind}</p>
+                <p><strong>Branch:</strong> ${details.branch}</p>
+                <p><strong>Uncommitted changes:</strong> ${details.uncommitted_count}</p>
+                <p><strong>Ahead/Behind:</strong> ${details.ahead}/${details.behind}</p>
+                <p><strong>Upstream:</strong> ${details.upstream || 'None'}</p>
+                <p>This runs <code>git pull --ff-only</code>.</p>
             `;
-            
-            warning.textContent = data.warning;
-            
+
+            if (details.has_uncommitted) {
+                warning.textContent = 'Uncommitted changes detected. Sync may fail.';
+            } else {
+                warning.textContent = '';
+            }
+
             confirmBtn.onclick = () => {
                 closeModal();
-                confirmPull(repoName);
+                runSync(repoName);
             };
-            
+
             modal.classList.add('show');
         }
-        
-        function confirmPull(repoName) {
-            const btn = document.getElementById(`pull-${repoName}`);
+
+        function runSync(repoName) {
+            const btn = document.getElementById(`sync-${repoName}`);
             btn.disabled = true;
-            btn.textContent = '⬇️ Pulling...';
-            
-            fetch(`/api/repo/${repoName}/pull`, {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({confirmed: true})
+            btn.textContent = '🔄 Syncing...';
+
+            fetch(`/api/repo/${repoName}/sync`, {
+                method: 'POST'
             })
             .then(response => response.json())
             .then(data => {
                 btn.disabled = false;
-                btn.textContent = '⬇️ Pull';
-                
+                btn.textContent = '🔄 Sync';
+
                 if (data.success) {
-                    showMessage(`Pull completed for ${repoName} (forced)`, 'success');
+                    showMessage(`Sync completed for ${repoName}`, 'success');
                     if (data.repo_status) {
                         updateRepoDisplay(repoName, data.repo_status);
                     }
                 } else {
-                    showMessage(`Pull failed for ${repoName}: ${data.message}`, 'error');
+                    showMessage(`Sync failed for ${repoName}: ${data.message}`, 'error');
                 }
             })
             .catch(error => {
                 btn.disabled = false;
-                btn.textContent = '⬇️ Pull';
-                showMessage(`Pull error for ${repoName}: ${error.message}`, 'error');
+                btn.textContent = '🔄 Sync';
+                showMessage(`Sync error for ${repoName}: ${error.message}`, 'error');
             });
         }
-        
+
         function closeModal() {
             document.getElementById('confirmation-modal').classList.remove('show');
         }

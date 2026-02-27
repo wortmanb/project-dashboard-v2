@@ -16,12 +16,12 @@ Enhanced interactive dashboard for monitoring and managing git repositories with
 
 ### 🎛️ Interactive Operations
 - **📡 Fetch Button**: Safe git fetch operation for each repository
-- **⬇️ Pull Button**: Git pull with intelligent safety checks
+- **🔄 Sync Button**: Git pull --ff-only with confirmation preview
 - **Real-time feedback** with loading states and operation results
 - **AJAX updates** without page reloads
 
 ### 🛡️ Safety Features
-- **Uncommitted change detection**: Won't allow pulls that could fail
+- **Uncommitted change detection**: Preview highlights risky repos before syncing
 - **Confirmation dialogs**: Shows exactly what will happen before destructive operations
 - **Operation feedback**: Real-time status with stdout/stderr output
 - **Timeout protection**: Commands won't hang indefinitely
@@ -59,6 +59,7 @@ chmod +x ~/git/project-dashboard-v2/dashboard.py
 - **Web Interface**: http://localhost:8766
 - **JSON API**: http://localhost:8766/api/repos
 - **Individual Repo API**: http://localhost:8766/api/repo/{name}/fetch
+- **Sync**: http://localhost:8766/api/repo/{name}/sync
 
 ## API Endpoints
 
@@ -101,26 +102,31 @@ Performs safe git fetch operation:
 }
 ```
 
-### POST /api/repo/{name}/pull
-Performs git pull with safety checks:
+### POST /api/repo/{name}/sync
+Performs git pull --ff-only with confirmation preview:
 ```json
-// Request body
 {
-  "confirmed": false  // Set to true to bypass safety checks
+  "success": true,
+  "message": "Sync completed successfully",
+  "output": "Already up to date.",
+  "repo_status": { /* updated repo status */ }
 }
+```
 
-// Response (if confirmation needed)
+### GET /api/repo/{name}/preview
+Returns repo details used by the confirmation modal:
+```json
 {
-  "success": false,
-  "need_confirmation": true,
-  "message": "Repository has 3 uncommitted changes",
+  "success": true,
   "details": {
     "branch": "main",
     "uncommitted_count": 3,
+    "has_uncommitted": true,
     "ahead": 2,
-    "behind": 1
-  },
-  "warning": "Pull may fail or create merge conflicts. Confirm to continue."
+    "behind": 1,
+    "upstream": "origin/main",
+    "upstream_missing": false
+  }
 }
 ```
 
@@ -132,16 +138,11 @@ Performs git pull with safety checks:
 3. UI updates with new ahead/behind counts
 4. No risk of conflicts or data loss
 
-### Pull Operations (With Safety Checks)
-1. Click **⬇️ Pull** button
-2. System checks for uncommitted changes
-3. If changes detected:
-   - Shows confirmation modal with repository details
-   - User can cancel or proceed with warning
-4. If safe or confirmed:
-   - Performs git pull
-   - Updates UI with results
-   - Shows success/error message
+### Sync Operations (Fast-forward only)
+1. Click **🔄 Sync** button
+2. Preview modal shows repo details (ahead/behind, uncommitted changes, upstream)
+3. Confirm to run **git pull --ff-only**
+4. UI updates with results and success/error message
 
 ## Technical Architecture
 
@@ -170,7 +171,7 @@ Performs git pull with safety checks:
 | Feature | v1 | v2 |
 |---------|----|----|
 | Repository Status | ✅ Read-only display | ✅ Read-only display |
-| Git Operations | ❌ Manual CLI required | ✅ Click to fetch/pull |
+| Git Operations | ❌ Manual CLI required | ✅ Click to fetch/sync |
 | Safety Checks | ❌ None | ✅ Uncommitted change detection |
 | User Feedback | ❌ None | ✅ Real-time notifications |
 | Confirmations | ❌ None | ✅ Modal dialogs with details |
@@ -183,7 +184,7 @@ Performs git pull with safety checks:
 ### Daily Development Workflow
 1. **Morning routine**: Open dashboard to see overnight changes
 2. **Batch fetch**: Click fetch on all repositories to get latest remote info
-3. **Selective pull**: Only pull repositories that need updates
+3. **Selective sync**: Only sync repositories that need updates
 4. **Status overview**: Quick visual check of all projects at once
 
 ### Team Collaboration
